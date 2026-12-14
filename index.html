@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AR Navigation Prototype</title>
+
+  <!-- ============ CSS ============ -->
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: #222;
+      color: white;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+    }
+
+    /* The AR button */
+    #ar-button {
+      padding: 16px 32px;
+      font-size: 20px;
+      border: none;
+      border-radius: 12px;
+      background: #4CAF50;
+      color: white;
+      cursor: pointer;
+    }
+    #ar-button:disabled {
+      background: #666;
+      cursor: not-allowed;
+    }
+
+    /* Status message shown before AR starts */
+    #status {
+      margin-bottom: 20px;
+      font-size: 18px;
+      text-align: center;
+    }
+
+    /* DOM overlay – the HTML layer shown on top of the camera feed */
+    #overlay {
+      display: none;          /* hidden until AR starts */
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;   /* let taps pass through to AR */
+    }
+    #overlay p {
+      position: absolute;
+      bottom: 40px;
+      width: 100%;
+      text-align: center;
+      font-size: 22px;
+      color: white;
+      text-shadow: 0 0 6px black;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- What the user sees before AR starts -->
+  <p id="status">Checking AR support…</p>
+  <button id="ar-button" disabled>Start AR</button>
+
+  <!-- This div is shown ON TOP of the camera while AR runs -->
+  <div id="overlay">
+    <p id="info">Hello AR!</p>
+  </div>
+
+  <!-- Three.js r128 from CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+  <!-- ============ JavaScript ============ -->
+  <script>
+    // --- Grab HTML elements ---
+    const statusEl  = document.getElementById('status');
+    const btnEl     = document.getElementById('ar-button');
+    const overlayEl = document.getElementById('overlay');
+    const infoEl    = document.getElementById('info');
+
+    // --- Three.js basics ---
+    let renderer, scene, camera;
+    let xrSession = null;   // will hold the AR session
+    let cube;               // the test cube
+
+    // ==============================
+    // 1. Check if AR is supported
+    // ==============================
+    if (!navigator.xr) {
+      statusEl.textContent = '❌ WebXR is not available in this browser.';
+    } else {
+      navigator.xr.isSessionSupported('immersive-ar').then(function (supported) {
+        if (supported) {
+          statusEl.textContent = '✅ AR is supported! Tap the button.';
+          btnEl.disabled = false;
+        } else {
+          statusEl.textContent = '❌ immersive-ar is not supported on this device.';
+        }
+      });
+    }
+
+    // ==============================
+    // 2. Set up Three.js scene
+    // ==============================
+    function initScene() {
+      // Scene – the 3D world
+      scene = new THREE.Scene();
+
+      // Camera – WebXR controls this, so we just create it
+      camera = new THREE.PerspectiveCamera();
+
+      // Renderer – draws the scene; alpha:true makes the background transparent
+      renderer = new THREE.WebGLRenderer({ alpha: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.xr.enabled = true;                       // turn on WebXR
+      document.body.appendChild(renderer.domElement);    // add canvas to page
+
+      // A simple light so we can see the cube
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
+
+      // --- The test cube: 20 cm, green, placed 1.5 m in front of the user ---
+      const geometry = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+      const material = new THREE.MeshStandardMaterial({ color: 0x00ff00 });
+      cube = new THREE.Mesh(geometry, material);
+      cube.position.set(0, 0, -1.5);   // negative Z = in front of you
+      scene.add(cube);
+    }
+
+    // ==============================
+    // 3. Render loop (called every frame by WebXR)
+    // ==============================
+    function onFrame(time, frame) {
+      // Spin the cube slowly so you know it's live
+      cube.rotation.y += 0.02;
+      cube.rotation.x += 0.01;
+
+      renderer.render(scene, camera);
+    }
+
+    // ==============================
+    // 4. Start / Stop AR
+    // ==============================
+    btnEl.addEventListener('click', function () {
+      if (xrSession) {
+        // --- Stop AR ---
+        xrSession.end();
+        return;
+      }
+
+      // --- Start AR ---
+      initScene();
+
+      navigator.xr.requestSession('immersive-ar', {
+        // "dom-overlay" lets us show HTML on top of the camera
+        requiredFeatures: ['local-floor', 'dom-overlay'],
+        domOverlay: { root: overlayEl }
+      }).then(function (session) {
+        xrSession = session;
+        btnEl.textContent = 'Stop AR';
+        overlayEl.style.display = 'block';
+
+        // Tell the renderer to use this XR session
+        renderer.xr.setSession(session);
+
+        // Use our own render loop
+        renderer.setAnimationLoop(onFrame);
+
+        // When AR ends (user taps Stop or presses back)
+        session.addEventListener('end', function () {
+          xrSession = null;
+          btnEl.textContent = 'Start AR';
+          overlayEl.style.display = 'none';
+          renderer.setAnimationLoop(null);
+        });
+      }).catch(function (err) {
+        statusEl.textContent = '❌ Could not start AR: ' + err.message;
+      });
+    });
+  </script>
+</body>
+</html>
