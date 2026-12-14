@@ -314,6 +314,7 @@
       }
 
       // Try the best config first; if the device rejects it, fall back
+      statusEl.textContent = '⏳ Trying to start AR…';
       log('Attempt 1: dom-overlay required, local-floor optional');
       startSession({
         requiredFeatures: ['dom-overlay'],
@@ -321,7 +322,7 @@
         domOverlay: { root: overlayEl }
       }).catch(function (e) {
         log('Attempt 1 failed: ' + e.message);
-        // Fallback: everything optional (widest compatibility)
+        statusEl.textContent = '⏳ Attempt 1 failed, trying again…';
         log('Attempt 2: everything optional');
         return startSession({
           optionalFeatures: ['local-floor', 'dom-overlay'],
@@ -329,16 +330,13 @@
         });
       }).catch(function (e) {
         log('Attempt 2 failed: ' + e.message);
-        // Last resort: bare AR, no extras at all
+        statusEl.textContent = '⏳ Attempt 2 failed, last try…';
         log('Attempt 3: bare immersive-ar, no features');
         return startSession({});
       }).catch(function (err) {
         log('Attempt 3 failed: ' + err.message);
-        log('All attempts failed. Possible causes:');
-        log('- Google Play Services for AR not installed');
-        log('- Phone hardware not ARCore compatible');
-        log('- Try updating Chrome and Play Services');
-        statusEl.textContent = '❌ Could not start AR: ' + err.message;
+        statusEl.textContent = '❌ AR failed. Install "Google Play Services for AR" from Play Store, then reload.';
+        statusEl.style.fontSize = '16px';
       });
     });
   </script>
