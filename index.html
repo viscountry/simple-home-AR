@@ -254,7 +254,30 @@
     }
 
     // ==============================
-    // 5. Start / Stop AR
+    // 5. Helper: try to start an AR session with given options
+    // ==============================
+    function startSession(options) {
+      return navigator.xr.requestSession('immersive-ar', options)
+        .then(function (session) {
+          xrSession = session;
+          btnEl.textContent = 'Stop AR';
+          overlayEl.style.display = 'block';
+          infoEl.textContent = 'Setting up…';
+
+          renderer.xr.setSession(session);
+          renderer.setAnimationLoop(onFrame);
+
+          session.addEventListener('end', function () {
+            xrSession = null;
+            btnEl.textContent = 'Start AR';
+            overlayEl.style.display = 'none';
+            renderer.setAnimationLoop(null);
+          });
+        });
+    }
+
+    // ==============================
+    // 6. Start / Stop AR
     // ==============================
     btnEl.addEventListener('click', function () {
       if (xrSession) {
@@ -264,24 +287,20 @@
 
       initScene();
 
-      navigator.xr.requestSession('immersive-ar', {
-        requiredFeatures: ['local-floor', 'dom-overlay'],
+      // Try the best config first; if the device rejects it, fall back
+      startSession({
+        requiredFeatures: ['dom-overlay'],
+        optionalFeatures: ['local-floor'],
         domOverlay: { root: overlayEl }
-      }).then(function (session) {
-        xrSession = session;
-        btnEl.textContent = 'Stop AR';
-        overlayEl.style.display = 'block';
-        infoEl.textContent = 'Setting up…';
-
-        renderer.xr.setSession(session);
-        renderer.setAnimationLoop(onFrame);
-
-        session.addEventListener('end', function () {
-          xrSession = null;
-          btnEl.textContent = 'Start AR';
-          overlayEl.style.display = 'none';
-          renderer.setAnimationLoop(null);
+      }).catch(function () {
+        // Fallback: everything optional (widest compatibility)
+        return startSession({
+          optionalFeatures: ['local-floor', 'dom-overlay'],
+          domOverlay: { root: overlayEl }
         });
+      }).catch(function () {
+        // Last resort: bare AR, no extras at all
+        return startSession({});
       }).catch(function (err) {
         statusEl.textContent = '❌ Could not start AR: ' + err.message;
       });
