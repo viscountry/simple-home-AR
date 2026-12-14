@@ -65,6 +65,8 @@
   <!-- What the user sees before AR starts -->
   <p id="status">Checking AR support…</p>
   <button id="ar-button" disabled>Start AR</button>
+  <!-- Debug log – shows what went wrong on problem devices -->
+  <pre id="debug" style="color:#aaa; font-size:12px; margin-top:20px; text-align:left; max-width:90%; word-wrap:break-word;"></pre>
 
   <!-- This div is shown ON TOP of the camera while AR runs -->
   <div id="overlay">
@@ -91,6 +93,12 @@
     const btnEl     = document.getElementById('ar-button');
     const overlayEl = document.getElementById('overlay');
     const infoEl    = document.getElementById('info');
+    const debugEl   = document.getElementById('debug');
+
+    // Helper: add a line to the debug log on screen
+    function log(msg) {
+      debugEl.textContent += msg + '\n';
+    }
 
     // --- Three.js basics ---
     let renderer, scene, camera;
@@ -112,8 +120,12 @@
     // ==============================
     if (!navigator.xr) {
       statusEl.textContent = '❌ WebXR is not available in this browser.';
+      log('navigator.xr = missing');
     } else {
+      log('navigator.xr = found');
+      log('User Agent: ' + navigator.userAgent);
       navigator.xr.isSessionSupported('immersive-ar').then(function (supported) {
+        log('immersive-ar supported = ' + supported);
         if (supported) {
           statusEl.textContent = '✅ AR is supported! Tap the button.';
           btnEl.disabled = false;
@@ -288,20 +300,30 @@
       initScene();
 
       // Try the best config first; if the device rejects it, fall back
+      log('Attempt 1: dom-overlay required, local-floor optional');
       startSession({
         requiredFeatures: ['dom-overlay'],
         optionalFeatures: ['local-floor'],
         domOverlay: { root: overlayEl }
-      }).catch(function () {
+      }).catch(function (e) {
+        log('Attempt 1 failed: ' + e.message);
         // Fallback: everything optional (widest compatibility)
+        log('Attempt 2: everything optional');
         return startSession({
           optionalFeatures: ['local-floor', 'dom-overlay'],
           domOverlay: { root: overlayEl }
         });
-      }).catch(function () {
+      }).catch(function (e) {
+        log('Attempt 2 failed: ' + e.message);
         // Last resort: bare AR, no extras at all
+        log('Attempt 3: bare immersive-ar, no features');
         return startSession({});
       }).catch(function (err) {
+        log('Attempt 3 failed: ' + err.message);
+        log('All attempts failed. Possible causes:');
+        log('- Google Play Services for AR not installed');
+        log('- Phone hardware not ARCore compatible');
+        log('- Try updating Chrome and Play Services');
         statusEl.textContent = '❌ Could not start AR: ' + err.message;
       });
     });
