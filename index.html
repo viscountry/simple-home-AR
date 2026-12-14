@@ -202,10 +202,18 @@
     // ==============================
     // 4. Render loop (runs every frame)
     // ==============================
+    let arrived = false;  // true when all waypoints are reached
+
     function onFrame(time, frame) {
       // First frame: lock the starting position
       if (!refCaptured) {
         captureReference();
+      }
+
+      // If we already finished, just render and stop updating
+      if (arrived) {
+        renderer.render(scene, camera);
+        return;
       }
 
       // --- Move the arrow 1.2 m in front of the camera ---
@@ -218,6 +226,29 @@
 
       // --- Point the arrow's tip at the current waypoint ---
       arrow.lookAt(dots[currentWP].position);
+
+      // --- Distance from user to current waypoint (ground plane only) ---
+      const dx = _camPos.x - dots[currentWP].position.x;
+      const dz = _camPos.z - dots[currentWP].position.z;
+      const dist = Math.sqrt(dx * dx + dz * dz);
+
+      // --- Update the on-screen text ---
+      infoEl.textContent =
+        'Point ' + (currentWP + 1) + ' of ' + WAYPOINTS.length +
+        '  –  ' + dist.toFixed(1) + ' m';
+
+      // --- Close enough? Switch to the next waypoint ---
+      if (dist < 1.0) {
+        dots[currentWP].visible = false;   // hide the reached dot
+        currentWP++;
+
+        if (currentWP >= WAYPOINTS.length) {
+          // All waypoints reached!
+          arrow.visible = false;
+          infoEl.textContent = '🎉 Arrived!';
+          arrived = true;
+        }
+      }
 
       renderer.render(scene, camera);
     }
@@ -240,7 +271,7 @@
         xrSession = session;
         btnEl.textContent = 'Stop AR';
         overlayEl.style.display = 'block';
-        infoEl.textContent = 'Walk around – follow the green arrow!';
+        infoEl.textContent = 'Setting up…';
 
         renderer.xr.setSession(session);
         renderer.setAnimationLoop(onFrame);
