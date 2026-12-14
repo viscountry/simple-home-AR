@@ -17,6 +17,8 @@
       align-items: center;
       justify-content: center;
       height: 100vh;
+      /* Prevent pull-to-refresh interfering with AR */
+      overscroll-behavior: none;
     }
 
     /* The AR button */
@@ -39,6 +41,7 @@
       margin-bottom: 20px;
       font-size: 18px;
       text-align: center;
+      padding: 0 16px;
     }
 
     /* DOM overlay – the HTML layer shown on top of the camera feed */
@@ -58,6 +61,29 @@
       color: white;
       text-shadow: 0 0 6px black;
     }
+    /* Stop button inside the overlay so it's visible during AR */
+    #stop-btn {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      padding: 10px 18px;
+      font-size: 16px;
+      border: none;
+      border-radius: 8px;
+      background: rgba(255,0,0,0.7);
+      color: white;
+      pointer-events: auto;   /* this button must be tappable */
+    }
+
+    /* Debug log area */
+    #debug {
+      color: #aaa;
+      font-size: 12px;
+      margin-top: 20px;
+      text-align: left;
+      max-width: 90%;
+      word-wrap: break-word;
+    }
   </style>
 </head>
 <body>
@@ -66,11 +92,12 @@
   <p id="status">Checking AR support…</p>
   <button id="ar-button" disabled>Start AR</button>
   <!-- Debug log – shows what went wrong on problem devices -->
-  <pre id="debug" style="color:#aaa; font-size:12px; margin-top:20px; text-align:left; max-width:90%; word-wrap:break-word;"></pre>
+  <pre id="debug"></pre>
 
   <!-- This div is shown ON TOP of the camera while AR runs -->
   <div id="overlay">
-    <p id="info">Hello AR!</p>
+    <button id="stop-btn">✕ Stop AR</button>
+    <p id="info"></p>
   </div>
 
   <!-- Three.js r128 from CDN -->
@@ -82,263 +109,310 @@
     // WAYPOINTS – edit this list for your room
     // right = metres to your right, forward = metres ahead
     // ============================================
-    const WAYPOINTS = [
+    var WAYPOINTS = [
       { right: 0, forward: 3 },
       { right: 2, forward: 5 },
       { right: 2, forward: 8 }
     ];
 
     // --- Grab HTML elements ---
-    const statusEl  = document.getElementById('status');
-    const btnEl     = document.getElementById('ar-button');
-    const overlayEl = document.getElementById('overlay');
-    const infoEl    = document.getElementById('info');
-    const debugEl   = document.getElementById('debug');
+    var statusEl  = document.getElementById('status');
+    var btnEl     = document.getElementById('ar-button');
+    var overlayEl = document.getElementById('overlay');
+    var infoEl    = document.getElementById('info');
+    var debugEl   = document.getElementById('debug');
+    var stopBtn   = document.getElementById('stop-btn');
 
     // Helper: add a line to the debug log on screen
     function log(msg) {
       debugEl.textContent += msg + '\n';
     }
 
-    // --- Three.js basics ---
-    let renderer, scene, camera;
-    let xrSession = null;
-
-    // --- Navigation state ---
-    let arrow;                // green cone that points the way
-    let dots = [];            // small red spheres at each waypoint
-    let currentWP = 0;        // index of the waypoint we are heading to
-    let refCaptured = false;  // true once we know the starting position
-
-    // Reusable vectors so we don't create new ones every frame
-    const _camPos = new THREE.Vector3();
-    const _camQuat = new THREE.Quaternion();
-    const _fwd = new THREE.Vector3();
-
     // ==============================
-    // 1. Check if AR is supported
+    // 0. Check if Three.js loaded
     // ==============================
-    if (!navigator.xr) {
-      statusEl.textContent = '❌ WebXR is not available in this browser.';
-      log('navigator.xr = missing');
+    if (typeof THREE === 'undefined') {
+      statusEl.textContent = '❌ Three.js failed to load. Check your internet connection and reload.';
+      log('THREE is undefined – CDN blocked or offline');
+      // Stop here, nothing else will work
     } else {
+      log('Three.js loaded OK');
+      startApp();
+    }
+
+    function startApp() {
+
+      // --- Three.js basics ---
+      var renderer, scene, camera;
+      var xrSession = null;
+
+      // --- Navigation state ---
+      var arrow;                // green cone that points the way
+      var dots = [];            // small red spheres at each waypoint
+      var currentWP = 0;        // index of the waypoint we are heading to
+      var refCaptured = false;  // true once we know the starting position
+      var arrived = false;      // true when all waypoints are reached
+
+      // Reusable vectors (avoids creating new objects every frame)
+      var _camPos  = new THREE.Vector3();
+      var _camQuat = new THREE.Quaternion();
+      var _fwd     = new THREE.Vector3();
+
+      // ==============================
+      // 1. Check if AR is supported
+      // ==============================
+      if (!navigator.xr) {
+        statusEl.textContent = '❌ WebXR is not available in this browser. Use Chrome on Android.';
+        log('navigator.xr = missing');
+        return;
+      }
+
       log('navigator.xr = found');
       log('User Agent: ' + navigator.userAgent);
+
       navigator.xr.isSessionSupported('immersive-ar').then(function (supported) {
         log('immersive-ar supported = ' + supported);
         if (supported) {
           statusEl.textContent = '✅ AR is supported! Tap the button.';
           btnEl.disabled = false;
         } else {
-          statusEl.textContent = '❌ immersive-ar is not supported on this device.';
+          statusEl.textContent = '❌ AR is not supported on this device. You need Chrome on an ARCore-compatible Android phone.';
         }
-      });
-    }
-
-    // ==============================
-    // 2. Set up Three.js scene
-    // ==============================
-    function initScene() {
-      scene = new THREE.Scene();
-      camera = new THREE.PerspectiveCamera();
-
-      renderer = new THREE.WebGLRenderer({ alpha: true });
-      renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.xr.enabled = true;
-      document.body.appendChild(renderer.domElement);
-
-      // Light so the meshes are visible
-      scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
-
-      // --- Green arrow (cone with tip pointing forward) ---
-      // ConeGeometry tip is +Y by default; rotateX(-90°) makes it face -Z
-      // so Three.js lookAt() will aim the tip at the target
-      const coneGeo = new THREE.ConeGeometry(0.08, 0.35, 12);
-      coneGeo.rotateX(-Math.PI / 2);
-      const coneMat = new THREE.MeshStandardMaterial({ color: 0x00ff00 });
-      arrow = new THREE.Mesh(coneGeo, coneMat);
-      arrow.visible = false;   // hidden until we know where to point
-      scene.add(arrow);
-
-      // --- Small red dots for each waypoint ---
-      const dotGeo = new THREE.SphereGeometry(0.1, 16, 16);
-      const dotMat = new THREE.MeshStandardMaterial({ color: 0xff4444 });
-      dots = [];
-      WAYPOINTS.forEach(function () {
-        const dot = new THREE.Mesh(dotGeo, dotMat);
-        dot.visible = false;
-        scene.add(dot);
-        dots.push(dot);
+      }).catch(function (err) {
+        log('isSessionSupported error: ' + err.message);
+        statusEl.textContent = '❌ Could not check AR support: ' + err.message;
       });
 
-      // Reset navigation state
-      currentWP = 0;
-      refCaptured = false;
-    }
+      // ==============================
+      // 2. Set up Three.js scene
+      // ==============================
+      function initScene() {
+        // Clean up old canvas if restarting
+        if (renderer) {
+          renderer.dispose();
+          renderer.domElement.remove();
+        }
 
-    // ==============================
-    // 3. Capture starting position & place waypoints
-    //    Runs once on the first AR frame
-    // ==============================
-    function captureReference() {
-      // Where the user is standing right now
-      const startPos = new THREE.Vector3();
-      camera.getWorldPosition(startPos);
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera();
 
-      // Which way the user is facing (project onto the floor)
-      const quat = new THREE.Quaternion();
-      camera.getWorldQuaternion(quat);
-      const startFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
-      startFwd.y = 0;           // flatten – ignore looking up/down
-      startFwd.normalize();
+        renderer = new THREE.WebGLRenderer({ alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.xr.enabled = true;
+        document.body.appendChild(renderer.domElement);
 
-      // "Right" is perpendicular to forward on the ground
-      const startRight = new THREE.Vector3()
-        .crossVectors(startFwd, new THREE.Vector3(0, 1, 0))
-        .normalize();
+        // Light so the meshes are visible
+        scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
 
-      // Place each dot in world space
-      WAYPOINTS.forEach(function (wp, i) {
-        const pos = startPos.clone()
-          .addScaledVector(startFwd, wp.forward)   // forward by wp.forward m
-          .addScaledVector(startRight, wp.right);   // right by wp.right m
-        pos.y = 0;   // on the floor (local-floor puts floor at y = 0)
-        dots[i].position.copy(pos);
-        dots[i].visible = true;
-      });
+        // --- Green arrow (cone with tip pointing forward) ---
+        // ConeGeometry tip is +Y by default; rotateX(-90°) makes it face -Z
+        // so Three.js lookAt() will aim the tip at the target
+        var coneGeo = new THREE.ConeGeometry(0.08, 0.35, 12);
+        coneGeo.rotateX(-Math.PI / 2);
+        var coneMat = new THREE.MeshStandardMaterial({ color: 0x00ff00 });
+        arrow = new THREE.Mesh(coneGeo, coneMat);
+        arrow.visible = false;   // hidden until we know where to point
+        scene.add(arrow);
 
-      arrow.visible = true;
-      refCaptured = true;
-    }
+        // --- Small red dots for each waypoint ---
+        var dotGeo = new THREE.SphereGeometry(0.1, 16, 16);
+        var dotMat = new THREE.MeshStandardMaterial({ color: 0xff4444 });
+        dots = [];
+        WAYPOINTS.forEach(function () {
+          var dot = new THREE.Mesh(dotGeo, dotMat);
+          dot.visible = false;
+          scene.add(dot);
+          dots.push(dot);
+        });
 
-    // ==============================
-    // 4. Render loop (runs every frame)
-    // ==============================
-    let arrived = false;  // true when all waypoints are reached
-
-    function onFrame(time, frame) {
-      // First frame: lock the starting position
-      if (!refCaptured) {
-        captureReference();
+        // Reset navigation state
+        currentWP = 0;
+        refCaptured = false;
+        arrived = false;
       }
 
-      // If we already finished, just render and stop updating
-      if (arrived) {
+      // ==============================
+      // 3. Capture starting position & place waypoints
+      //    Runs once on the first AR frame
+      // ==============================
+      function captureReference() {
+        // Where the user is standing right now
+        var startPos = new THREE.Vector3();
+        camera.getWorldPosition(startPos);
+
+        // Which way the user is facing (project onto the floor)
+        var quat = new THREE.Quaternion();
+        camera.getWorldQuaternion(quat);
+        var startFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
+        startFwd.y = 0;           // flatten – ignore looking up/down
+        startFwd.normalize();
+
+        // "Right" is perpendicular to forward on the ground
+        var startRight = new THREE.Vector3()
+          .crossVectors(startFwd, new THREE.Vector3(0, 1, 0))
+          .normalize();
+
+        // Place each dot in world space
+        // We use startPos.y for height since local-floor may not be available
+        var floorY = startPos.y - 1.5;  // estimate floor ~1.5m below camera
+        WAYPOINTS.forEach(function (wp, i) {
+          var pos = startPos.clone()
+            .addScaledVector(startFwd, wp.forward)   // forward by wp.forward m
+            .addScaledVector(startRight, wp.right);   // right by wp.right m
+          pos.y = floorY;   // place dots on estimated floor level
+          dots[i].position.copy(pos);
+          dots[i].visible = true;
+        });
+
+        arrow.visible = true;
+        refCaptured = true;
+      }
+
+      // ==============================
+      // 4. Render loop (runs every frame)
+      // ==============================
+      function onFrame(time, frame) {
+        // First frame: lock the starting position
+        if (!refCaptured) {
+          captureReference();
+        }
+
+        // If we already finished, just render and stop updating
+        if (arrived) {
+          renderer.render(scene, camera);
+          return;
+        }
+
+        // --- Move the arrow 1.2 m in front of the camera ---
+        camera.getWorldPosition(_camPos);
+        camera.getWorldQuaternion(_camQuat);
+        _fwd.set(0, 0, -1).applyQuaternion(_camQuat);  // camera forward
+
+        arrow.position.copy(_camPos).addScaledVector(_fwd, 1.2);
+        arrow.position.y -= 0.4;   // slightly below eye level
+
+        // --- Point the arrow's tip at the current waypoint ---
+        arrow.lookAt(dots[currentWP].position);
+
+        // --- Distance from user to current waypoint (ground plane only) ---
+        var dx = _camPos.x - dots[currentWP].position.x;
+        var dz = _camPos.z - dots[currentWP].position.z;
+        var dist = Math.sqrt(dx * dx + dz * dz);
+
+        // --- Update the on-screen text ---
+        infoEl.textContent =
+          'Point ' + (currentWP + 1) + ' of ' + WAYPOINTS.length +
+          '  –  ' + dist.toFixed(1) + ' m';
+
+        // --- Close enough? Switch to the next waypoint ---
+        if (dist < 1.0) {
+          dots[currentWP].visible = false;   // hide the reached dot
+          currentWP++;
+
+          if (currentWP >= WAYPOINTS.length) {
+            // All waypoints reached!
+            arrow.visible = false;
+            infoEl.textContent = '🎉 Arrived!';
+            arrived = true;
+          }
+        }
+
         renderer.render(scene, camera);
-        return;
       }
 
-      // --- Move the arrow 1.2 m in front of the camera ---
-      camera.getWorldPosition(_camPos);
-      camera.getWorldQuaternion(_camQuat);
-      _fwd.set(0, 0, -1).applyQuaternion(_camQuat);  // camera forward
+      // ==============================
+      // 5. Helper: try to start an AR session with given options
+      // ==============================
+      function startSession(options) {
+        log('Requesting session...');
+        return navigator.xr.requestSession('immersive-ar', options)
+          .then(function (session) {
+            log('Session started OK!');
+            xrSession = session;
+            btnEl.textContent = 'Stop AR';
+            overlayEl.style.display = 'block';
+            infoEl.textContent = 'Setting up…';
 
-      arrow.position.copy(_camPos).addScaledVector(_fwd, 1.2);
-      arrow.position.y -= 0.4;   // slightly below eye level
-
-      // --- Point the arrow's tip at the current waypoint ---
-      arrow.lookAt(dots[currentWP].position);
-
-      // --- Distance from user to current waypoint (ground plane only) ---
-      const dx = _camPos.x - dots[currentWP].position.x;
-      const dz = _camPos.z - dots[currentWP].position.z;
-      const dist = Math.sqrt(dx * dx + dz * dz);
-
-      // --- Update the on-screen text ---
-      infoEl.textContent =
-        'Point ' + (currentWP + 1) + ' of ' + WAYPOINTS.length +
-        '  –  ' + dist.toFixed(1) + ' m';
-
-      // --- Close enough? Switch to the next waypoint ---
-      if (dist < 1.0) {
-        dots[currentWP].visible = false;   // hide the reached dot
-        currentWP++;
-
-        if (currentWP >= WAYPOINTS.length) {
-          // All waypoints reached!
-          arrow.visible = false;
-          infoEl.textContent = '🎉 Arrived!';
-          arrived = true;
-        }
-      }
-
-      renderer.render(scene, camera);
-    }
-
-    // ==============================
-    // 5. Helper: try to start an AR session with given options
-    // ==============================
-    function startSession(options) {
-      log('Requesting session...');
-      return navigator.xr.requestSession('immersive-ar', options)
-        .then(function (session) {
-          log('Session started OK!');
-          xrSession = session;
-          btnEl.textContent = 'Stop AR';
-          overlayEl.style.display = 'block';
-          infoEl.textContent = 'Setting up…';
-
-          try {
             renderer.xr.setSession(session);
             renderer.setAnimationLoop(onFrame);
             log('Render loop running');
-          } catch (e) {
-            log('setSession error: ' + e.message);
-          }
 
-          session.addEventListener('end', function () {
-            xrSession = null;
-            btnEl.textContent = 'Start AR';
-            overlayEl.style.display = 'none';
-            renderer.setAnimationLoop(null);
+            session.addEventListener('end', function () {
+              xrSession = null;
+              btnEl.textContent = 'Start AR';
+              overlayEl.style.display = 'none';
+              renderer.setAnimationLoop(null);
+            });
           });
-        });
-    }
-
-    // ==============================
-    // 6. Start / Stop AR
-    // ==============================
-    btnEl.addEventListener('click', function () {
-      if (xrSession) {
-        xrSession.end();
-        return;
       }
 
-      try {
-        initScene();
-        log('Scene created OK');
-      } catch (e) {
-        log('initScene error: ' + e.message);
-        statusEl.textContent = '❌ Scene setup failed: ' + e.message;
-        return;
+      // ==============================
+      // 6. Stop AR helper
+      // ==============================
+      function stopAR() {
+        if (xrSession) {
+          xrSession.end();
+        }
       }
 
-      // Try the best config first; if the device rejects it, fall back
-      statusEl.textContent = '⏳ Trying to start AR…';
-      log('Attempt 1: dom-overlay required, local-floor optional');
-      startSession({
-        requiredFeatures: ['dom-overlay'],
-        optionalFeatures: ['local-floor'],
-        domOverlay: { root: overlayEl }
-      }).catch(function (e) {
-        log('Attempt 1 failed: ' + e.message);
-        statusEl.textContent = '⏳ Attempt 1 failed, trying again…';
-        log('Attempt 2: everything optional');
-        return startSession({
-          optionalFeatures: ['local-floor', 'dom-overlay'],
+      // ==============================
+      // 7. Start / Stop AR button
+      // ==============================
+      btnEl.addEventListener('click', function () {
+        if (xrSession) {
+          stopAR();
+          return;
+        }
+
+        try {
+          initScene();
+          log('Scene created OK');
+        } catch (e) {
+          log('initScene error: ' + e.message);
+          statusEl.textContent = '❌ Scene setup failed: ' + e.message;
+          return;
+        }
+
+        // Try the best config first; if the device rejects it, fall back
+        statusEl.textContent = '⏳ Trying to start AR…';
+        log('Attempt 1: dom-overlay required, local-floor optional');
+        startSession({
+          requiredFeatures: ['dom-overlay'],
+          optionalFeatures: ['local-floor'],
           domOverlay: { root: overlayEl }
+        }).catch(function (e) {
+          log('Attempt 1 failed: ' + e.message);
+          statusEl.textContent = '⏳ Attempt 1 failed, trying again…';
+          log('Attempt 2: everything optional');
+          return startSession({
+            optionalFeatures: ['local-floor', 'dom-overlay'],
+            domOverlay: { root: overlayEl }
+          });
+        }).catch(function (e) {
+          log('Attempt 2 failed: ' + e.message);
+          statusEl.textContent = '⏳ Attempt 2 failed, last try…';
+          log('Attempt 3: bare immersive-ar, no features');
+          return startSession({});
+        }).catch(function (err) {
+          log('All attempts failed: ' + err.message);
+          statusEl.textContent =
+            '❌ AR could not start.\n\n' +
+            'Possible fixes:\n' +
+            '1. Install "Google Play Services for AR" from Play Store\n' +
+            '2. Make sure you are using Chrome (not Samsung Internet or others)\n' +
+            '3. Turn off "Desktop site" mode in Chrome menu\n' +
+            '4. Check if your phone supports ARCore: search your phone model at arcore.google.com';
+          statusEl.style.whiteSpace = 'pre-line';
+          statusEl.style.fontSize = '15px';
         });
-      }).catch(function (e) {
-        log('Attempt 2 failed: ' + e.message);
-        statusEl.textContent = '⏳ Attempt 2 failed, last try…';
-        log('Attempt 3: bare immersive-ar, no features');
-        return startSession({});
-      }).catch(function (err) {
-        log('Attempt 3 failed: ' + err.message);
-        statusEl.textContent = '❌ AR failed. Install "Google Play Services for AR" from Play Store, then reload.';
-        statusEl.style.fontSize = '16px';
       });
-    });
+
+      // Stop button inside the AR overlay
+      stopBtn.addEventListener('click', function () {
+        stopAR();
+      });
+
+    } // end startApp
   </script>
 </body>
 </html>
